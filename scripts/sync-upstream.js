@@ -496,6 +496,7 @@ function assembleOutput(resourcesDir, destDir, label) {
   const asarDest = path.join(destDir, "_asar");
   console.log("   [asar extract] -> _asar/");
   extractAsarForPatching(asarPath, asarDest);
+  extractWebviewForPatching(resourcesDir, asarDest);
 
   // 2. Copy app.asar.unpacked/ as-is (native modules)
   const unpackedSrc = path.join(resourcesDir, "app.asar.unpacked");
@@ -518,6 +519,20 @@ function assembleOutput(resourcesDir, destDir, label) {
 
   const total = countFiles(destDir);
   console.log(`   [ok] ${total} files total`);
+}
+
+/** 新版前端独立存放；解到统一补丁路径，打包时恢复两个归档。 */
+function extractWebviewForPatching(resourcesDir, asarDest) {
+  const archive = path.join(resourcesDir, "webview.asar");
+  if (!fs.existsSync(archive)) return false;
+  const { header } = require("@electron/asar").getRawHeader(archive);
+  const roots = Object.keys(header.files);
+  if (roots.length !== 1 || roots[0] !== "webview" || !header.files.webview.files?.["index.html"]) {
+    throw new Error(`未知 webview.asar 布局：${archive}`);
+  }
+  console.log("   [asar extract] webview.asar -> _asar/webview/");
+  extractAsarForPatching(archive, asarDest);
+  return true;
 }
 
 function findResourcesDir(extractDir) {
@@ -596,6 +611,8 @@ async function main() {
 }
 
 module.exports = {
+  assembleOutput,
+  extractWebviewForPatching,
   readWindowsPackageIdentity,
   selectWindowsPackage,
   validateWindowsPackage,

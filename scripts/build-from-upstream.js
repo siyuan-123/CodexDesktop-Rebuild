@@ -164,12 +164,8 @@ function ensureWindowsPortableLauncher(appDir) {
   return launcherPath;
 }
 
-function asarCliPath() {
-  return path.join(PROJECT_ROOT, "node_modules", "@electron", "asar", "bin", "asar.mjs");
-}
-
 function packAsar(asarDir, asarPath, extraArgs = []) {
-  execFileSync(process.execPath, [asarCliPath(), "pack", asarDir, asarPath, ...extraArgs], {
+  execFileSync(process.execPath, [require.resolve("./pack-asar"), asarDir, asarPath, ...extraArgs], {
     stdio: "pipe",
   });
 }
@@ -271,6 +267,8 @@ function buildMac(platform) {
   const infoPlist = path.join(outApp, "Contents", "Info.plist");
   if (fs.existsSync(infoPlist)) {
     updateAsarIntegrity(asarPath, infoPlist);
+    const webviewAsar = path.join(resourcesDir, "webview.asar");
+    if (fs.existsSync(webviewAsar)) updateAsarIntegrity(webviewAsar, infoPlist);
   }
 
   // 5. Strip original signature + quarantine
@@ -435,17 +433,18 @@ function patchWindowsAsarIntegrity(appDir, oldHash, newHash) {
   return null;
 }
 
-function updateAsarIntegrity(asarPath, infoPlistPath) {
+function updateAsarIntegrity(asarPath, infoPlistPath, run = execFileSync) {
   const newHash = computeAsarHeaderHash(asarPath);
-  execSync(`plutil -replace ElectronAsarIntegrity.Resources/app\\\\.asar.hash -string "${newHash}" "${infoPlistPath}"`, { stdio: "pipe" });
-  execSync(`plutil -replace ElectronAsarIntegrity.Resources/app\\\\.asar.algorithm -string "SHA256" "${infoPlistPath}"`, { stdio: "pipe" });
+  const key = `ElectronAsarIntegrity.Resources/${path.basename(asarPath).replaceAll(".", "\\.")}`;
+  run("plutil", ["-replace", `${key}.hash`, "-string", newHash, infoPlistPath], { stdio: "pipe" });
+  run("plutil", ["-replace", `${key}.algorithm`, "-string", "SHA256", infoPlistPath], { stdio: "pipe" });
 
   // Verify
-  const verify = execSync(`plutil -extract ElectronAsarIntegrity.Resources/app\\\\.asar.hash raw "${infoPlistPath}"`, { encoding: "utf-8" }).trim();
+  const verify = run("plutil", ["-extract", `${key}.hash`, "raw", infoPlistPath], { encoding: "utf-8" }).trim();
   if (verify === newHash) {
     console.log(`   [integrity] hash updated: ${newHash.slice(0, 16)}...`);
   } else {
-    console.log(`   [!] integrity verify failed`);
+    throw new Error(`ASAR integrity verify failed: ${path.basename(asarPath)}`);
   }
 }
 
@@ -552,4 +551,5 @@ module.exports = {
   overlayPatchedWindowsCodex,
   patchExeHash,
   patchWindowsAsarIntegrity,
+  updateAsarIntegrity,
 };

@@ -118,6 +118,12 @@ npm run dev
 
 ## CI/CD
 
+### 26.1123 自动构建兼容性
+
+macOS `26.1123.91003` 把前端移到独立的 `webview.asar`。同步时将其解到统一补丁目录 `_asar/webview`；macOS 直打包恢复两个归档，并分别更新完整性哈希。Linux 继续把已补丁的前端放在 `app.asar/src/webview`，不复制 macOS 的独立前端归档。旧版单一 `app.asar` 布局仍受支持。
+
+实时语音补丁递归检查 `assets/async`，兼容内联的 `voice` 权限判断，仅扩展语音入口的 API-key 登录支持，保留工作区禁用状态与相邻的 Work Cloud 鉴权。`npm test` 覆盖两种归档布局、前端补丁进入产物、原生模块解包、完整性哈希及语音权限隔离。
+
 ### 26.1103 自动构建兼容性
 
 上游前端改为 Rspack 数字分片，并放入 `webview/assets/async`。中文推理强度补丁通过 locale 导入映射定位 `zh-CN` 的真实分片，兼容 `JSON.parse` 语言包；远程连接入口补丁递归查找分片，并识别跨模块导入调用。原有 Vite 布局继续支持。

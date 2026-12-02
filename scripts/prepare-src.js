@@ -43,12 +43,8 @@ const MACOS_STRIP = new Set([
 ]);
 const MACOS_STRIP_DIRS = new Set(["native"]);
 
-function asarCliPath() {
-  return path.join(PROJECT_ROOT, "node_modules", "@electron", "asar", "bin", "asar.mjs");
-}
-
 function packAsar(asarDir, asarPath, extraArgs = []) {
-  execFileSync(process.execPath, [asarCliPath(), "pack", asarDir, asarPath, ...extraArgs], {
+  execFileSync(process.execPath, [require.resolve("./pack-asar"), asarDir, asarPath, ...extraArgs], {
     stdio: "pipe",
   });
 }

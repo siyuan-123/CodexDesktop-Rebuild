@@ -6,12 +6,12 @@
  * 会话；桌面端权限层却只允许 chatgpt 认证。这里只扩展语音权限函数：
  *   X !== "chatgpt" -> X !== "chatgpt" && X !== "apikey"
  *
- * Work Cloud、Copilot 和其他账户能力的认证判断保持不变。
+ * 兼容嵌套分片及内联 voice 属性，Work Cloud、Copilot 和其他账户能力的认证判断保持不变。
  */
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { relPath, SRC_DIR } = require("./patch-util");
+const { listJavaScriptFiles, relPath, SRC_DIR } = require("./patch-util");
 
 const PLATFORM_NAMES = ["mac-arm64", "mac-x64", "win"];
 
@@ -101,31 +101,44 @@ function parentAlreadyAllowsApiKey(parent, source) {
   );
 }
 
+function isVoiceAuthGate(node, ancestors, source) {
+  const conditional = enclosingUnsupportedAuthConditional(node, ancestors, source);
+  if (!conditional) return false;
+
+  // 从最近的作用域判断，避免把同一 Rspack 模块中的 Cloud 鉴权一起修改。
+  for (let index = ancestors.length - 1; index >= 0; index--) {
+    const ancestor = ancestors[index];
+    if (ancestor.type === "Property" && !ancestor.computed &&
+        (ancestor.key.name ?? ancestor.key.value) === "voice") {
+      return hasVoiceFunctionMarkers(source.slice(ancestor.value.start, ancestor.value.end));
+    }
+    if (isFunction(ancestor)) {
+      const returnsConditional = ancestor.body === conditional || ancestors.slice(index + 1)
+        .some((parent) => parent.type === "ReturnStatement" && parent.argument === conditional);
+      return returnsConditional && hasVoiceFunctionMarkers(source.slice(ancestor.start, ancestor.end));
+    }
+  }
+  return false;
+}
+
 function collectPatches(ast, source) {
   const patches = [];
 
-  walk(ast, (node) => {
-    if (!isFunction(node)) return;
-    const functionSource = source.slice(node.start, node.end);
-    if (!hasVoiceFunctionMarkers(functionSource)) return;
+  walk(ast, (child, parent, ancestors) => {
+    if (child.type !== "BinaryExpression" || child.operator !== "!==") return;
 
-    walk(node, (child, parent, ancestors) => {
-      if (child.type !== "BinaryExpression" || child.operator !== "!==") return;
+    const authExpression = expressionComparedWithChatGpt(child, source);
+    if (authExpression == null) return;
+    if (parentAlreadyAllowsApiKey(parent, source)) return;
+    if (!isVoiceAuthGate(child, ancestors, source)) return;
 
-      const authExpression = expressionComparedWithChatGpt(child, source);
-      if (authExpression == null) return;
-      if (parentAlreadyAllowsApiKey(parent, source)) return;
-      if (!enclosingUnsupportedAuthConditional(child, ancestors, source)) return;
-      if (patches.some((patch) => patch.start === child.start)) return;
-
-      const original = source.slice(child.start, child.end);
-      patches.push({
-        id: "realtime_voice_auth_gate",
-        start: child.start,
-        end: child.end,
-        original,
-        replacement: `${original}&&${authExpression}!==\`apikey\``,
-      });
+    const original = source.slice(child.start, child.end);
+    patches.push({
+      id: "realtime_voice_auth_gate",
+      start: child.start,
+      end: child.end,
+      original,
+      replacement: `${original}&&${authExpression}!==\`apikey\``,
     });
   });
 
@@ -135,19 +148,13 @@ function collectPatches(ast, source) {
 function hasPatchedVoiceGate(ast, source) {
   let found = false;
 
-  walk(ast, (node) => {
-    if (found || !isFunction(node)) return;
-    const functionSource = source.slice(node.start, node.end);
-    if (!hasVoiceFunctionMarkers(functionSource)) return;
-
-    walk(node, (child, parent, ancestors) => {
-      if (found) return;
-      if (child.type !== "BinaryExpression" || child.operator !== "!==") return;
-      if (expressionComparedWithChatGpt(child, source) == null) return;
-      if (!parentAlreadyAllowsApiKey(parent, source)) return;
-      if (!enclosingUnsupportedAuthConditional(child, ancestors, source)) return;
-      found = true;
-    });
+  walk(ast, (child, parent, ancestors) => {
+    if (found) return;
+    if (child.type !== "BinaryExpression" || child.operator !== "!==") return;
+    if (expressionComparedWithChatGpt(child, source) == null) return;
+    if (!parentAlreadyAllowsApiKey(parent, source)) return;
+    if (!isVoiceAuthGate(child, ancestors, source)) return;
+    found = true;
   });
 
   return found;
@@ -203,11 +210,11 @@ function patchSource(source) {
   return { status: "patched", source: patchedSource, patches };
 }
 
-function findTargets(platforms) {
+function findTargets(platforms, srcDir = SRC_DIR) {
   const targets = [];
   for (const platform of platforms) {
     const assetsDir = path.join(
-      SRC_DIR,
+      srcDir,
       platform,
       "_asar",
       "webview",
@@ -215,8 +222,7 @@ function findTargets(platforms) {
     );
     if (!fs.existsSync(assetsDir)) continue;
 
-    for (const file of fs.readdirSync(assetsDir)) {
-      if (!file.endsWith(".js")) continue;
+    for (const file of listJavaScriptFiles(assetsDir)) {
       const filePath = path.join(assetsDir, file);
       const source = fs.readFileSync(filePath, "utf8");
       if (
@@ -320,6 +326,7 @@ if (require.main === module) main();
 
 module.exports = {
   collectPatches,
+  findTargets,
   hasPatchedVoiceGate,
   patchSource,
 };

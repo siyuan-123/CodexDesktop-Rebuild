@@ -142,6 +142,8 @@ module.exports = {
       if (isLinux) {
         for (const f of MACOS_ONLY_FILES) skip.add(f);
         for (const d of MACOS_ONLY_DIRS) skip.add(d);
+        // Linux 从 app.asar/src/webview 加载 prepare-src 合并后的前端。
+        skip.add("webview.asar");
       }
       let copied = 0;
       let skippedForeignArch = 0;
