@@ -11,6 +11,7 @@ const {
   isRetryableHdiutilError,
   keepUpstreamCodex,
   overlayPatchedExternalResources,
+  overlayPatchedWindowsCodex,
   patchWindowsAsarIntegrity,
 } = require("./build-from-upstream");
 const {
@@ -206,4 +207,22 @@ test("直打包流程覆盖 ASAR 外的插件与 CUA 补丁", (t) => {
     `patched:${path.join("cua_node", "runtime.js")}`,
   );
   assert.equal(fs.readFileSync(path.join(resourcesDir, "unrelated.txt"), "utf8"), "keep");
+});
+
+test("Windows 直打包流程在 codex.exe 已打补丁时显式覆盖产物 CLI", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codex-cli-overlay-test-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const platformDir = path.join(directory, "platform");
+  const resourcesDir = path.join(directory, "resources");
+  fs.mkdirSync(platformDir, { recursive: true });
+  fs.mkdirSync(resourcesDir, { recursive: true });
+  fs.writeFileSync(path.join(platformDir, "codex.exe"), "patched-codex");
+  fs.writeFileSync(path.join(resourcesDir, "codex.exe"), "upstream-codex");
+
+  assert.equal(overlayPatchedWindowsCodex(platformDir, resourcesDir, { patched: false }), false);
+  assert.equal(fs.readFileSync(path.join(resourcesDir, "codex.exe"), "utf8"), "upstream-codex");
+
+  assert.equal(overlayPatchedWindowsCodex(platformDir, resourcesDir, { patched: true }), true);
+  assert.equal(fs.readFileSync(path.join(resourcesDir, "codex.exe"), "utf8"), "patched-codex");
 });

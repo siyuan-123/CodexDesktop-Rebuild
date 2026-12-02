@@ -16,7 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { locateBundles, relPath, SRC_DIR } = require("./patch-util");
+const { relPath, SRC_DIR, listJavaScriptFiles } = require("./patch-util");
 
 // ──────────────────────────────────────────────
 //  AST walker
@@ -123,20 +123,9 @@ function locateTargets(platform) {
 
   const targets = [];
   for (const plat of platforms) {
-    // Check index-*.js
-    const indexBundles = locateBundles({ dir: "assets", pattern: /^index-.*\.js$/, platform: plat });
-    for (const b of indexBundles) {
-      const src = fs.readFileSync(b.path, "utf-8");
-      if (src.includes(FIELD_NAME)) {
-        targets.push(b);
-      }
-    }
-
-    // Check other chunks (general-settings-*.js, app-main-*.js, etc.)
     const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
     if (!fs.existsSync(assetsDir)) continue;
-    for (const f of fs.readdirSync(assetsDir)) {
-      if (!f.endsWith(".js") || f.startsWith("index-")) continue;
+    for (const f of listJavaScriptFiles(assetsDir)) {
       const fp = path.join(assetsDir, f);
       const src = fs.readFileSync(fp, "utf-8");
       if (src.includes(FIELD_NAME)) {

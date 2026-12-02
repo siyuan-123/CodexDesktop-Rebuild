@@ -138,3 +138,26 @@ test("无关或无法解析的文件不修改", () => {
   assert.equal(patchSource("const unrelated = true;").status, "not-applicable");
   assert.equal(patchSource(fixture + "(").status, "parse-error");
 });
+
+test("新版完整历史及取消逻辑保留，空内容与剪贴板失败进入错误处理", async () => {
+  const source = `(async function({scope:e,conversationId:t,parentConversationId:a,getMarkdown:s,intl:o}) {
+    const u=new AbortController().signal;
+    await e.ensureConversationHistoryLoaded(t,[],{force:!0,threadAccess:o});
+    const parent=await e.getConversationAncestry(t);
+    try {
+      const d=await s(u,parent);
+      u.throwIfAborted(),null==d||0===d.trim().length||await (0,G.lW)(d)&&!u.aborted&&e.success("copyConversationMarkdownSuccess")
+    } catch(error) {e.fail("threadActions.copyConversationMarkdown.copyConversationMarkdownError",error)}
+  })`;
+  const result = patchSource(source);
+  assert.equal(result.status, "patched");
+  assert.equal(patchSource(result.source).status, "already-patched");
+  for (const [markdown, writable, expected] of [[" ", true, "会话没有可复制的内容"], ["ok", false, "无法写入剪贴板"], ["ok", true, "success"]]) {
+    let notice;
+    const copy = vm.runInNewContext(result.source, { AbortController, G: { lW: async () => writable } });
+    await copy({ scope: { ensureConversationHistoryLoaded() {}, getConversationAncestry() {},
+      success() { notice = "success"; }, fail(id, error) { notice = error.message; } },
+      getMarkdown: async () => markdown });
+    assert.equal(notice, expected);
+  }
+});

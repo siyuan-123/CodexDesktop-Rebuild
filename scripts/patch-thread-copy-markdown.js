@@ -10,7 +10,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { SRC_DIR, relPath, listJavaScriptFiles } = require("./patch-util");
 
 const MARKER = "/* Codex：复制 Markdown 前加载完整会话，失败时显示原生提示。 */";
 const ERROR_ID = "threadActions.copyConversationMarkdown.copyConversationMarkdownError";
@@ -70,6 +70,24 @@ function nativeHelpers(ast, source) {
   return Object.fromEntries(Object.entries(found).map(([key, matches]) => [key, matches[0]]));
 }
 
+// 新版会主动加载完整历史并查找父会话，渲染由侧栏或会话页面传入。
+function patchAbortableCopy(node, source) {
+  const body = source.slice(node.start, node.end);
+  if (!body.includes(".getConversationAncestry(") || !body.includes("new AbortController") ||
+      !body.includes(".ensureConversationHistoryLoaded(") || !body.includes("{force:!0,threadAccess:") ||
+      !body.includes("copyConversationMarkdownSuccess")) return null;
+  const results = [...body.matchAll(/([\w$]+)\.throwIfAborted\(\),null==([\w$]+)\|\|0===\2\.trim\(\)\.length\|\|(await \(0,[\w$]+\.[\w$]+\)\(\2\))&&(!\1\.aborted&&)/g)];
+  if (results.length !== 1) return { status: "unsupported-structure", source };
+  const [match] = results;
+  const [,signal,value,write,successGuard] = match;
+  const next = source.slice(0, node.start + match.index) +
+    `${MARKER}${signal}.throwIfAborted();if(null==${value}||0===${value}.trim().length)throw Error("会话没有可复制的内容");` +
+    `if(!(${write}))throw Error("无法写入剪贴板");${successGuard}` +
+    source.slice(node.start + match.index + match[0].length);
+  parse(next, { ecmaVersion: "latest", sourceType: "module" });
+  return { status: "patched", source: next };
+}
+
 function patchSource(source) {
   if (!source.includes(ERROR_ID)) return { status: "not-applicable", source };
   let ast;
@@ -81,7 +99,7 @@ function patchSource(source) {
   if (source.includes(MARKER)) return { status: "already-patched", source };
   const candidates = [];
   walk(ast, (node) => {
-    if (node.type !== "FunctionDeclaration" || node.params.length !== 1) return;
+    if (!["FunctionDeclaration", "FunctionExpression"].includes(node.type) || node.params.length !== 1) return;
     const pattern = node.params[0];
     if (pattern.type !== "ObjectPattern") return;
     const bindings = new Map(pattern.properties.map((p) => [name(p.key), name(p.value)]));
@@ -93,6 +111,8 @@ function patchSource(source) {
   if (candidates.length !== 1) return { status: "ambiguous", source, count: candidates.length };
 
   const { node, bindings } = candidates[0];
+  const modern = patchAbortableCopy(node, source);
+  if (modern) return modern;
   const statements = node.body.body;
   const chain = statements[0]?.expression;
   const iife = chain?.callee?.object?.callee;
@@ -160,7 +180,7 @@ function findTargets(platform) {
   for (const current of platforms) {
     const assets = path.join(SRC_DIR, current, "_asar", "webview", "assets");
     if (!fs.existsSync(assets)) continue;
-    for (const file of fs.readdirSync(assets)) {
+    for (const file of listJavaScriptFiles(assets)) {
       if (!file.endsWith(".js")) continue;
       const target = path.join(assets, file);
       const source = fs.readFileSync(target, "utf8");

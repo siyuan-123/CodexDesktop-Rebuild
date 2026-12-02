@@ -179,6 +179,36 @@ function patchSource(source) {
   return { status: "patched", patches, source: nextSource };
 }
 
+// 26.1120 按下标关联共享键表与简中译文，加载器指定了两个文件的确切名称。
+function compressedLocale(loader, assetsDir) {
+  if (!loader.includes(".json.codex-gzip")) return null;
+  const references = [...loader.matchAll(/["']assets\/locales\/((?:zh-CN\.)?keys\.[a-f0-9.]+\.json\.codex-gzip)["']/g)].map((match) => match[1]);
+  const [keysName, valuesName] = references;
+  if (references.length !== 2 || !keysName.startsWith("keys.") ||
+      !valuesName.startsWith("zh-CN." + keysName.slice(0, -".json.codex-gzip".length) + ".")) {
+    throw new Error("无法配对简中语言包和共享键表");
+  }
+  const { gunzipSync, gzipSync } = require("node:zlib");
+  const read = (name) => JSON.parse(gunzipSync(fs.readFileSync(path.join(assetsDir, "locales", name))));
+  const keys = read(keysName), values = read(valuesName);
+  if (!Array.isArray(keys) || !Array.isArray(values) || keys.length !== values.length ||
+      new Set(keys).size !== keys.length) throw new Error("简中语言包键值不匹配");
+  const patches = [];
+  for (const { messageIds, translation } of TRANSLATION_SPECS) {
+    const indexes = messageIds.map((key) => keys.indexOf(key)).filter((index) => index >= 0);
+    if (indexes.length !== 1 || typeof values[indexes[0]] !== "string") {
+      throw new Error("无法定位简中译文 " + messageIds.join(" / "));
+    }
+    const index = indexes[0];
+    if (values[index] !== translation) {
+      patches.push(keys[index]);
+      values[index] = translation;
+    }
+  }
+  return { path: path.join(assetsDir, "locales", valuesName), status: patches.length ? "patched" : "already-patched",
+    patches, source: patches.length ? gzipSync(JSON.stringify(values)) : null };
+}
+
 function getPlatforms(platform, srcDir) {
   if (platform) return [platform];
   return PLATFORMS.filter((item) =>
@@ -227,7 +257,7 @@ function findTargets(platform, srcDir = SRC_DIR) {
 
     targets.push({
       platform: currentPlatform,
-      path: path.join(assetsDir, files[0]),
+      assetsDir, path: path.join(assetsDir, files[0]),
     });
   }
 
@@ -255,8 +285,9 @@ function main() {
 
   for (const target of targets) {
     const source = fs.readFileSync(target.path, "utf-8");
-    const result = patchSource(source);
-    const label = relPath(target.path);
+    const result = compressedLocale(source, target.assetsDir) ?? patchSource(source);
+    const destination = result.path ?? target.path;
+    const label = relPath(destination);
 
     if (result.status === "already-patched") {
       console.log(`  [ok] ${label}: already patched`);
@@ -285,7 +316,7 @@ function main() {
         `  [?] ${label}: would update ${result.patches.length} translation(s)`,
       );
     } else {
-      fs.writeFileSync(target.path, result.source, "utf-8");
+      fs.writeFileSync(destination, result.source);
       console.log(
         `  [ok] ${label}: updated ${result.patches.length} translation(s)`,
       );
@@ -301,4 +332,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { TRANSLATIONS, TRANSLATION_SPECS, findTargets, findLocaleBundles, patchSource };
+module.exports = { compressedLocale, TRANSLATIONS, TRANSLATION_SPECS, findTargets, findLocaleBundles, patchSource };

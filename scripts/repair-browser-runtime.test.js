@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { parse } = require("acorn");
-const { RUNTIME_DIRS, RUNTIME_FILES, assertNetworkPolicySupport, planRepair, applyRepair } = require("./repair-browser-runtime");
+const { runtimeLayout, RUNTIME_DIRS, RUNTIME_FILES, assertNetworkPolicySupport, planRepair, applyRepair } = require("./repair-browser-runtime");
 const { ROUTING_FILES, patchSource } = require("./patch-windows-browser-routing");
 
 const SERVICE = `class Preferences {
@@ -126,8 +126,10 @@ test("技能修补保留原生工作流和换行，重复执行不追加内容",
 test("真实生成运行时向扩展传递原始策略，读取失败时终止 attach", async (t) => {
   const sourceRoot = path.join(__dirname, "../src/win");
   if (!fs.existsSync(sourceRoot)) return t.skip("未生成 Windows 上游资源");
-  for (const directory of RUNTIME_DIRS) {
-    const source = fs.readFileSync(path.join(sourceRoot, directory, "browser-service.mjs"), "utf8");
+  for (const { directory, files, service } of runtimeLayout(sourceRoot)) {
+    for (const file of files) assert.ok(fs.statSync(path.join(sourceRoot, directory, file)).isFile());
+    if (!service) continue;
+    const source = fs.readFileSync(service, "utf8");
     assertNetworkPolicySupport(source, directory);
     const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
     let attach;

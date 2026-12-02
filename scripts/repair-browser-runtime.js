@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { parse } = require("acorn");
+const { resolveServiceModule } = require("./patch-browser-auth");
 const { SRC_DIR } = require("./patch-util");
 const { planRouting, patchSource } = require("./patch-windows-browser-routing");
 
@@ -55,17 +56,38 @@ function assertNetworkPolicySupport(source, label) {
   }
 }
 
+// 新版保留四个客户端入口，但只有桌面服务和浏览器插件携带服务端。
+function runtimeLayout(root) {
+  const split = fs.existsSync(path.join(root, RUNTIME_DIRS[0], "browser-service-core.mjs"));
+  return RUNTIME_DIRS.map((directory, index) => {
+    const clientOnly = split && (index === 1 || index === 3);
+    const entry = path.join(root, directory, "browser-service.mjs");
+    if (clientOnly && fs.existsSync(entry)) throw new Error("浏览器服务布局混用：" + entry);
+    const service = clientOnly ? null : resolveServiceModule(entry);
+    const files = clientOnly ? ["browser-client.mjs"] : [...RUNTIME_FILES];
+    if (service && service !== entry) files.push(path.basename(service));
+    return { directory, files, service };
+  });
+}
+
 function planRepair({ sourceRoot = path.join(SRC_DIR, "win"), resourcesRoot, codexHome }) {
   if (!resourcesRoot) throw new Error("必须指定 --resources");
   const plan = [];
   const validated = new Set();
-  function addDirectory(sourceDirectory, destinationDirectory) {
-    const service = path.join(sourceDirectory, "browser-service.mjs");
-    if (!validated.has(service)) {
+  function addDirectory(layout, destinationDirectory) {
+    const { directory, service } = layout;
+    const sourceDirectory = path.join(sourceRoot, directory);
+    // 旧版四服务与新版共享服务不能混装；跨布局升级应使用整个客户端。
+    for (const name of ["browser-service.mjs", "browser-service-core.mjs"]) {
+      if (fs.existsSync(path.join(destinationDirectory, name)) !== layout.files.includes(name)) {
+        throw new Error("浏览器服务布局不同，请更新完整客户端：" + destinationDirectory);
+      }
+    }
+    if (service && !validated.has(service)) {
       assertNetworkPolicySupport(fs.readFileSync(service, "utf8"), service);
       validated.add(service);
     }
-    const files = [...RUNTIME_FILES];
+    const files = [...layout.files];
     if (fs.existsSync(path.join(sourceDirectory, "browser-client.js"))) files.push("browser-client.js");
     for (const name of files) {
       const source = path.join(sourceDirectory, name);
@@ -79,8 +101,9 @@ function planRepair({ sourceRoot = path.join(SRC_DIR, "win"), resourcesRoot, cod
       if (!data.equals(before)) plan.push({ file, data, before });
     }
   }
-  for (const directory of RUNTIME_DIRS) {
-    addDirectory(path.join(sourceRoot, directory), path.join(resourcesRoot, directory));
+  const layouts = runtimeLayout(sourceRoot);
+  for (const layout of layouts) {
+    addDirectory(layout, path.join(resourcesRoot, layout.directory));
   }
   for (const item of planRouting(resourcesRoot)) {
     if (item.changed) plan.push({ file: item.file, data: Buffer.from(item.source), before: fs.readFileSync(item.file) });
@@ -94,7 +117,7 @@ function planRepair({ sourceRoot = path.join(SRC_DIR, "win"), resourcesRoot, cod
         if (!version.isDirectory() || !/^\d+(?:\.\d+)+$/.test(version.name)) continue;
         const pluginRoot = path.join(directory, version.name);
         if (plugin !== "computer-use") {
-          addDirectory(path.join(sourceRoot, "plugins/openai-bundled/plugins", plugin, "scripts"), path.join(pluginRoot, "scripts"));
+          addDirectory(layouts[plugin === "browser" ? 2 : 3], path.join(pluginRoot, "scripts"));
         } else {
           const file = path.join(pluginRoot, "skills/computer-use/SKILL.md");
           const before = fs.readFileSync(file);
@@ -157,4 +180,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { RUNTIME_DIRS, RUNTIME_FILES, assertNetworkPolicySupport, planRepair, applyRepair };
+module.exports = { runtimeLayout, RUNTIME_DIRS, RUNTIME_FILES, assertNetworkPolicySupport, planRepair, applyRepair };

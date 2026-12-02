@@ -6,6 +6,7 @@ const path = require("node:path");
 const { parse } = require("acorn");
 
 const {
+  compressedLocale,
   TRANSLATIONS,
   patchSource,
   findTargets,
@@ -102,4 +103,26 @@ test("关键消息缺失时失败，避免静默产生不完整补丁", () => {
       count: 0,
     },
   ]);
+});
+
+test("压缩简中语言包按键表补全译文、保护其他条目，并拒绝不配对的数组", (t) => {
+  const { gzipSync, gunzipSync } = require("node:zlib");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-locale-gzip-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const locales = path.join(root, "locales");
+  fs.mkdirSync(locales);
+  const keys = ["unrelated", ...Object.keys(TRANSLATIONS).reverse()];
+  const keysFile = path.join(locales, "keys.abc.json.codex-gzip");
+  const valuesFile = path.join(locales, "zh-CN.keys.abc.def.json.codex-gzip");
+  const write = (file, data) => fs.writeFileSync(file, gzipSync(JSON.stringify(data)));
+  write(keysFile, keys);
+  write(valuesFile, keys.map(() => "保留"));
+  const loader = 'load("assets/locales/keys.abc.json.codex-gzip","assets/locales/zh-CN.keys.abc.def.json.codex-gzip")';
+  const result = compressedLocale(loader, root);
+  assert.equal(result.path, valuesFile);
+  assert.deepEqual(JSON.parse(gunzipSync(result.source)), keys.map(k => TRANSLATIONS[k] ?? "保留"));
+  fs.writeFileSync(valuesFile, result.source);
+  assert.equal(compressedLocale(loader, root).status, "already-patched");
+  write(keysFile, keys.slice(1));
+  assert.throws(() => compressedLocale(loader, root), /不匹配/);
 });

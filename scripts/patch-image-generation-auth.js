@@ -2,10 +2,9 @@
 /**
  * 为自定义 Responses provider 的 API-key 登录补齐受限能力。
  *
- * 上游 CLI 会把 image_gen 限制为 ChatGPT backend 或 actor-authorization
- * provider，并要求 API-key 模型发现显式配置目录地址与实验特性。桌面端启动
+ * 自定义 provider 的 API-key 模型发现需要配置目录地址与实验特性。桌面端启动
  * app-server 时，本补丁按用户配置识别自定义 base_url，将 API key 通过子进程
- * 环境传入 provider，并补齐 CLI 所需的能力标记。
+ * 环境传入 provider，并请求图像工具，由服务端校验能力和身份。
  * 用户 config.toml 与 auth.json 均不会被修改，API key 也不会进入命令行。
  */
 const fs = require("node:fs");
@@ -165,12 +164,16 @@ function locateTargets(platform) {
           source.includes(APP_SERVER_FLAG)
         );
       });
-    if (matches.length !== 1) {
+    // 26.1120 将同一工厂同时编入独立 host 与桌面 bootstrap。拒绝其他重复布局。
+    const splitHost = matches.length === 2 &&
+      matches.some((file) => path.basename(file) === "app-server-host.js") &&
+      matches.some((file) => /^early-bootstrap-[\w-]+\.js$/.test(path.basename(file)));
+    if (matches.length !== 1 && !splitHost) {
       throw new Error(
         `[${name}] expected one app-server argument bundle, found ${matches.length}`,
       );
     }
-    targets.push({ platform: name, path: matches[0], buildDir });
+    targets.push(...matches.map((file) => ({ platform: name, path: file, buildDir })));
   }
   return targets;
 }
@@ -214,11 +217,18 @@ function main() {
     return;
   }
 
+  const plan = targets.map((target) => {
+    const result = patchSource(fs.readFileSync(target.path, "utf8"));
+    if (!["patched", "already-patched"].includes(result.status)) {
+      throw new Error(`${relPath(target.path)}: unsupported app-server argument shape (${result.status})`);
+    }
+    return { target, result };
+  });
   let changed = 0;
-  for (const target of targets) {
-    const source = fs.readFileSync(target.path, "utf8");
-    const result = patchSource(source);
-    const runtimeChanged = syncRuntimeFiles(target.buildDir, check);
+  const synced = new Set();
+  for (const { target, result } of plan) {
+    const runtimeChanged = synced.has(target.buildDir) ? 0 : syncRuntimeFiles(target.buildDir, check);
+    synced.add(target.buildDir);
     const label = `[${target.platform}] ${relPath(target.path)}`;
 
     if (result.status === "patched") {
@@ -229,12 +239,8 @@ function main() {
         fs.writeFileSync(target.path, result.source, "utf8");
         console.log(`[*] ${label}: image-generation auth patched`);
       }
-    } else if (result.status === "already-patched") {
-      console.log(`[ok] ${label}: already patched`);
     } else {
-      throw new Error(
-        `${label}: unsupported app-server argument shape (${result.status})`,
-      );
+      console.log(`[ok] ${label}: already patched`);
     }
 
     if (runtimeChanged > 0) {

@@ -244,6 +244,7 @@ function main() {
   const targets = findTargets(platforms);
 
   if (targets.length === 0) {
+    if (platform) throw new Error(`[${platform}] No chunk contains realtime voice auth gate logic`);
     console.log("  [skip] No chunk contains realtime voice auth gate logic");
     return;
   }

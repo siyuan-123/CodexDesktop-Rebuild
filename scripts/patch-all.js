@@ -22,6 +22,7 @@ const PATCHES = [
   "patch-codex-home-env.js",
   "patch-image-generation-auth.js",
   "patch-windows-portable-runtime.js",
+  "patch-codex-exec-policy.js",
   "patch-model-catalog-filter.js",
   "patch-model-picker-submenu.js",
   "patch-thread-file-manager-action.js",

@@ -20,7 +20,8 @@
  */
 const fs = require("fs");
 const acorn = require("acorn");
-const { locateBundles, relPath } = require("./patch-util");
+const path = require("node:path");
+const { locateBundles, relPath, SRC_DIR, listJavaScriptFiles } = require("./patch-util");
 
 const PLATFORMS = ["mac-arm64", "mac-x64", "win"];
 const LEGACY_MARKER = "/* Codex：对话菜单直接显示系统文件管理器入口。 */";
@@ -645,6 +646,106 @@ function selectTargets(bundles) {
   });
 }
 
+// 从标题栏的原生打开操作读取模块/导出名，再给共用菜单增加一个动作。
+// 只使用 Rspack 模块自己的导入，避免在不同闭包之间复制压缩变量名。
+function readWorkspaceImports(source) {
+  const result = [];
+  walkWithAncestors(parse(source), (node, parents) => {
+    if (node.type !== "Property" || propertyName(node) !== "openWorkspaceItem") return;
+    const body = source.slice(node.value.start, node.value.end);
+    if (!body.includes("localConversation.openTarget.error") || !body.includes("persistPreferredTargetPath")) return;
+    const owner = parents.findLast(p => p.type === "FunctionExpression" && p.params.length === 3 &&
+      p.params.every(v => v.type === "Identifier"));
+    if (!owner) throw Error("找不到标题栏模块");
+    const imports = new Map();
+    for (const stmt of owner.body.body) {
+      for (const decl of stmt.declarations ?? []) {
+        const init = decl.init;
+        if (init?.type === "CallExpression" && init.callee.name === owner.params[2].name &&
+            typeof init.arguments[0]?.value === "string") imports.set(decl.id.name, init.arguments[0].value);
+      }
+    }
+    function ref(pattern) {
+      const m = body.match(pattern);
+      if (!m || !imports.has(m[1])) throw Error("无法解析原生工作区操作 " + pattern);
+      return [imports.get(m[1]), m[2]];
+    }
+    result.push({
+      enabled: ref(/\.get\(([\w$]+)\.([\w$]+),[\w$]+\)\?\{conversationId:/),
+      refresh: ref(/await \(0,([\w$]+)\.([\w$]+)\)\([\w$]+,[\w$]+\);let [\w$]+=null==/),
+      worktree: ref(/\.get\(([\w$]+)\.([\w$]+),[\w$]+\)\?\.data\?\.latestWorktree/),
+      open: ref(/\.get\(([\w$]+)\.([\w$]+)\)\.mutateAsync\(\{path:/),
+      toast: ref(/\.get\(([\w$]+)\.([\w$]+)\)\.danger\(/),
+      intl: ref(/\.get\(([\w$]+)\.([\w$]+)\)\.formatMessage\(\{id:"localConversation\.openTarget\.error"/),
+    });
+  });
+  return result;
+}
+
+function patchSharedMenu(source, imports) {
+  if (source.includes(SIDEBAR_MARKER) && source.includes(DIRECT_ACTION_ID)) return { status: "already-patched", source };
+  const targets = [];
+  walkWithAncestors(parse(source), (node, parents) => {
+    if (node.type !== "FunctionDeclaration") return;
+    const params = objectPatternBindings(node.params[0]);
+    if (!["scope", "surface", "openWorkspaceItem", "target", "headerItems"].every(k => params.has(k))) return;
+    const local = bodyObjectBindings(node, params.get("target"));
+    const owner = parents.findLast(p => p.type === "FunctionExpression" && p.params.length === 3);
+    if (!owner || !["conversationId", "hostId", "cwd"].every(k => local.has(k))) return;
+    const remote = source.slice(owner.start, node.start).match(/&&![$\w]+\(([$\w]+\.[$\w]+)\)\?\.some\(([$\w]+)=>\2\.hostId===[$\w]+\)/);
+    if (!remote) throw Error("无法定位远程主机条件");
+    walk(node.body, prop => {
+      if (prop.type !== "ObjectExpression") return;
+      const props = objectExpressionProperties(prop);
+      const items = props.get("items");
+      if (props.get("id")?.value === "window" && items?.type === "ArrayExpression") {
+        targets.push({ node, params, local, items, remote: remote[1], loader: owner.params[2].name });
+      }
+    });
+  });
+  if (targets.length !== 1) return { status: "unexpected-shared-menu-count", source, count: targets.length };
+  const [{ node, params, local, items, remote, loader }] = targets;
+  const load = key => `${loader}(${JSON.stringify(imports[key][0])})[${JSON.stringify(imports[key][1])}]`;
+  const helper = `function __codexFolderItems(scope,hostId,cwd,conversationId,surface){
+    if((surface!=="sidebar"&&surface!=="header")||hostId!=="local"||typeof cwd!=="string"||!cwd.trim()||scope.get(${remote})?.some(host=>host.hostId===hostId))return [];
+    const platform=(globalThis.navigator?.userAgentData?.platform??globalThis.navigator?.platform??"").toLowerCase();
+    return [{${SIDEBAR_MARKER}id:"${DIRECT_ACTION_ID}",message:${fileManagerMessageExpression("platform")},onSelect:async()=>{
+      try {
+        let directory=cwd;
+        if(conversationId!=null&&scope.get(${load("enabled")},hostId)){
+          const thread={conversationId,hostId};
+          await (0,${load("refresh")})(scope,thread);
+          directory=scope.get(${load("worktree")},thread)?.data?.latestWorktree?.workspaceRoot??cwd;
+        }
+        const result=await scope.get(${load("open")}).mutateAsync({path:directory,cwd:directory,hostId,target:"fileManager",openMode:"workspace"});
+        if(!result.success)throw Error("打开目录失败");
+      } catch {
+        scope.get(${load("toast")}).danger(scope.get(${load("intl")}).formatMessage({id:"localConversation.openTarget.error",defaultMessage:"Unable to open item"}),{errorAnalytics:{toastId:"localConversation.openTarget.error"}});
+      }
+    }}];
+  }`;
+  const args = [params.get("scope"), local.get("hostId"), local.get("cwd"), local.get("conversationId"), params.get("surface")];
+  const next = source.slice(0,node.start) + helper + source.slice(node.start,items.start+1) +
+    `...__codexFolderItems(${args.join(",")}),` + source.slice(items.start+1);
+  parse(next);
+  return { status: "patched", source: next };
+}
+
+function splitMenuTargets(platform) {
+  const directory = path.join(SRC_DIR, platform, "_asar", "webview", "assets", "async");
+  const menus = [], bindings = [];
+  for (const file of listJavaScriptFiles(directory)) {
+    const target = path.join(directory, file), source = fs.readFileSync(target, "utf8");
+    if (!source.includes("openWorkspaceItem:")) continue;
+    if (source.includes("persistPreferredTargetPath") && source.includes("localConversation.openTarget.error")) bindings.push(...readWorkspaceImports(source));
+    if (source.includes('id:"organization",items:') && source.includes('id:"window",items:'))
+      menus.push({ platform, path: target, patchKind: "shared-menu" });
+  }
+  if (!menus.length && !bindings.length) return [];
+  if (!menus.length || new Set(bindings.map(ref => JSON.stringify(ref))).size !== 1) throw Error("共享菜单与工作区打开操作不能配对：" + platform);
+  return menus.map(menu => ({ ...menu, imports: bindings[0] }));
+}
+
 function findTargets(platform) {
   const appInitialTargets = locateBundles({
     dir: "assets",
@@ -665,7 +766,8 @@ function findTargets(platform) {
       source: fs.readFileSync(target.path, "utf-8"),
     }));
 
-  return selectTargets([...appInitialTargets, ...appPrimaryTargets]);
+  const split = (platform ? [platform] : PLATFORMS).flatMap(splitMenuTargets);
+  return [...split, ...selectTargets([...appInitialTargets, ...appPrimaryTargets]).filter(t => !split.some(x => x.platform === t.platform))];
 }
 
 function main() {
@@ -675,6 +777,7 @@ function main() {
   const targets = findTargets(platform);
 
   if (targets.length === 0) {
+    if (platform) throw new Error(`[${platform}] No matching thread action bundle found`);
     console.log("  [skip] No matching thread action bundle found");
     return;
   }
@@ -686,7 +789,7 @@ function main() {
     // 新版的两个补丁可能落在同一 bundle，必须读取上一阶段写入后的内容。
     const source = fs.readFileSync(target.path, "utf-8");
     const result =
-      target.patchKind === "sidebar"
+      target.patchKind === "shared-menu" ? patchSharedMenu(source, target.imports) : target.patchKind === "sidebar"
         ? patchSidebarSource(source)
         : patchSource(source);
 
@@ -732,6 +835,7 @@ function main() {
 if (require.main === module) main();
 
 module.exports = {
+  patchSharedMenu, readWorkspaceImports,
   DIRECT_ACTION_ID,
   LEGACY_MARKER,
   MARKER,

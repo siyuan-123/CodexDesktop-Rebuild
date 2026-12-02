@@ -15,7 +15,7 @@
 const fs = require("fs");
 const path = require("path");
 const acorn = require("acorn");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { SRC_DIR, relPath, listJavaScriptFiles } = require("./patch-util");
 
 const PLATFORMS = ["mac-arm64", "mac-x64", "win"];
 const MARKER = "/* Codex：模型选择器改用稳定的点击展开。 */";
@@ -38,9 +38,10 @@ const LEGACY_CONDITION_RE =
 function hasNativeModelList(source) {
   return !source.includes("data-model-picker-model-row") &&
     ["data-model-picker-view-toggle", "data-model-picker-view",
-      "composer.modelPicker.modelList.open.ariaLabel", "onSelectModelOption"].every(
+      "composer.modelPicker.modelList.open.ariaLabel"].every(
       (marker) => source.includes(marker),
-    );
+    ) && (source.includes("onSelectModelOption") ||
+      /"data-model-picker-view-toggle":!0,onSelect:[\w$]+,/.test(source));
 }
 
 function getPlatforms(platform) {
@@ -62,7 +63,7 @@ function findTargets(platform) {
     );
     if (!fs.existsSync(assetsDir)) continue;
 
-    for (const file of fs.readdirSync(assetsDir)) {
+    for (const file of listJavaScriptFiles(assetsDir)) {
       if (!file.endsWith(".js")) continue;
       const filePath = path.join(assetsDir, file);
       const source = fs.readFileSync(filePath, "utf-8");

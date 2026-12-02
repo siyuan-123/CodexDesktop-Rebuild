@@ -150,6 +150,14 @@ function patchSource(source) {
   return { status: "patched", source: next, count: patches.length };
 }
 
+function resolveServiceModule(entry) {
+  const source = fs.readFileSync(entry, "utf8");
+  if (!/["']\.\/browser-service-core\.mjs["']/.test(source)) return entry;
+  const core = path.join(path.dirname(entry), "browser-service-core.mjs");
+  if (!fs.existsSync(core)) throw new Error("缺少浏览器服务核心文件 " + core);
+  return core;
+}
+
 function findBrowserServices(root) {
   if (!fs.existsSync(root)) return [];
   const results = [];
@@ -161,7 +169,7 @@ function findBrowserServices(root) {
       if (entry.isDirectory()) {
         pending.push(fullPath);
       } else if (entry.isFile() && entry.name === "browser-service.mjs") {
-        results.push(fullPath);
+        results.push(resolveServiceModule(fullPath));
       }
     }
   }
@@ -246,6 +254,7 @@ function main() {
 if (require.main === module) main();
 
 module.exports = {
+  resolveServiceModule,
   IDENTITY_ERROR,
   REQUEST_HEADER_GATE,
   findRequestHeaderAuthPatches,

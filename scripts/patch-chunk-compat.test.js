@@ -126,15 +126,17 @@ test("CDP 守卫兼容结果包装函数且保留 method、session 和响应处�
   assert.equal(guard("Input.dispatchMouseEvent", input), input);
 });
 
-test("嵌套模块中的插件补丁不重复替换，正常解析且保持幂等", () => {
+test("插件功能补丁保留上游身份检查、拒绝结果和幂等性", () => {
   const result = apply(pluginSource, plugin, ["features"]);
-  assert.equal(result.patches.filter((patch) => patch.id === "peer_auth_bypass").length, 1);
+  let checks = 0;
   const value = vm.runInNewContext(`${result.source};moduleFactory()`, {
-    config: { shouldIncludeBrowserUsePeerAuthorization: () => true }, native: () => { throw new Error("unexpected"); },
+    config: { shouldIncludeBrowserUsePeerAuthorization: () => true },
+    native: () => () => { checks++; return { authorized: false }; },
   });
   assert.equal(value.defaults.computerUse, true);
   assert.equal(value.defaults.unrelated, false);
-  assert.equal(value.auth()().authorized, true);
+  assert.equal(value.auth()().authorized, false);
+  assert.equal(checks, 1);
   assert.equal(apply(result.source, plugin, ["features"]).patches.length, 0);
 });
 

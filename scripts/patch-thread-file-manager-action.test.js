@@ -469,3 +469,46 @@ test("已应用旧补丁的菜单原地升级且不会重复插入", () => {
   assert.equal(context.opened.target, "fileManager");
   assert.equal(patchSource(result.source).status, "already-patched");
 });
+
+test("共用菜单保留原菜单并在点击时解析工作树，排除无目录及远程会话", async () => {
+  const {patchSharedMenu} = require("./patch-thread-file-manager-action");
+  const source = `const factory=function(exports,module,load){
+    let B={hosts:"hosts"};
+    const enabled=({get})=>get("git")&&!get(B.hosts)?.some(h=>h.hostId===id);
+    async function menu({scope,surface,openWorkspaceItem,target,headerItems}){
+      const {conversationId,hostId,cwd}=target;
+      return [{id:"window",items:[{id:"original"}]}];
+    }return menu
+  }`;
+  const bindings = Object.fromEntries(["enabled","refresh","worktree","open","toast","intl"].map(k=>[k,["shared",k]]));
+  const result=patchSharedMenu(source,bindings);
+  assert.equal(result.status,"patched");
+  const events=[];
+  let remote=[], worktree=true, success=true;
+  const state={open:{mutateAsync:async args=>{events.push(args); return {success}}},toast:{danger:()=>events.push("error")},intl:{formatMessage:x=>x.id}};
+  const menu=vm.runInNewContext(result.source+";factory")(null,null,()=>({
+    enabled:"enabled",refresh:async()=>events.push("refresh"),worktree:"worktree",open:"open",intl:"intl",toast:"toast"
+  }));
+  const scope={get(key){return key==="hosts"?remote:key==="enabled"?worktree:key==="worktree"?{data:{latestWorktree:{workspaceRoot:"/real"}}}:state[key]}};
+  const items=async(surface,cwd="/repo",hostId="local")=>(await menu({surface,scope,target:{conversationId:"t",hostId,cwd}}))[0].items;
+  for (const surface of ["header","sidebar"]) {
+    const actions=await items(surface);
+    assert.equal(actions.length,2);
+    assert.equal(actions[0].id,"open-workspace-file-manager-direct");
+    assert.equal(actions[1].id,"original");
+    await actions[0].onSelect();
+    assert.equal(events.at(-1).path,"/real");
+    assert.equal(events.at(-1).persistPreferredTargetPath,undefined);
+  }
+  worktree=false;
+  await (await items("sidebar"))[0].onSelect();
+  assert.equal(events.at(-1).path,"/repo");
+  success=false;
+  await (await items("sidebar"))[0].onSelect();
+  assert.equal(events.at(-1),"error");
+  assert.equal((await items("header",null)).length,1);
+  assert.equal((await items("sidebar","/remote","ssh")).length,1);
+  remote=[{hostId:"local"}];
+  assert.equal((await items("sidebar")).length,1);
+  assert.equal(patchSharedMenu(result.source,bindings).status,"already-patched");
+});

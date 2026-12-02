@@ -14,7 +14,8 @@
  */
 const fs = require("fs");
 const acorn = require("acorn");
-const { locateBundles, relPath } = require("./patch-util");
+const path = require("node:path");
+const { locateBundles, relPath, SRC_DIR, listJavaScriptFiles } = require("./patch-util");
 
 function hasNativeArchiveDelete(code) {
   const legacyMarkers = [
@@ -32,7 +33,12 @@ function hasNativeArchiveDelete(code) {
     "showDeleteButton",
     "thread/delete",
   ];
-  return [legacyMarkers, currentMarkers].some((markers) =>
+  const splitMenuMarkers = [
+    "settings.dataControls.archivedChats.deleteConfirm.title",
+    ".deleteAllArchivedConversations()", ".deleteArchivedConversation(",
+    "delete-archived-conversations", "thread/delete",
+  ];
+  return [legacyMarkers, currentMarkers, splitMenuMarkers].some((markers) =>
     markers.every((marker) => code.includes(marker)),
   );
 }
@@ -323,6 +329,14 @@ function main() {
   const nativeBundles = dataControlsBundles.filter((bundle) =>
     hasNativeArchiveDelete(fs.readFileSync(bundle.path, "utf-8")),
   );
+  // 新版按数字拆分设置界面。只读识别带确认提示的原生单条和批量删除操作。
+  for (const current of platform ? [platform] : ["win", "mac-arm64", "mac-x64"]) {
+    const directory = path.join(SRC_DIR, current, "_asar", "webview", "assets", "async");
+    for (const file of listJavaScriptFiles(directory)) {
+      const target = path.join(directory, file);
+      if (hasNativeArchiveDelete(fs.readFileSync(target, "utf8"))) nativeBundles.push({ platform: current, path: target });
+    }
+  }
   const nativePlatforms = new Set(nativeBundles.map((bundle) => bundle.platform));
 
   for (const bundle of nativeBundles) {

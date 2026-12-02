@@ -196,3 +196,9 @@ test("识别新版 Windows Owl runtime", () => {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("识别新版显式工作区根优先于回退目录且同时传给本地执行与提交", () => {
+  const source = 'let {executionWorkspaceRoots:r}=target,{activeWorkspaceRootPaths:p}=selection;let roots=r??(isRemote?[remoteCwd]:[cwd]);start({workspaceRootsForLocalExecution:roots});validate({workspaceRootsForSubmit:roots,next:true})';
+  assert.equal(hasNativeWorkspaceRootPropagation(source), true);
+  assert.equal(hasNativeWorkspaceRootPropagation(source.replace("workspaceRootsForLocalExecution:roots", "workspaceRootsForLocalExecution:other")), false);
+});

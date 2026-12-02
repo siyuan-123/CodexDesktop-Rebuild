@@ -42,7 +42,17 @@ npm run build:all
 - `patch-windows-browser-routing.js` 在 Windows 技能及工具入口中区分网页与原生窗口：网页优先使用 Browser Use，避免通过 `sky.get_window_state()` 推断 URL；已终止的浏览器回合仍停止操作。
 - `patch-image-generation-auth.js` 兼容自定义 `base_url` 的 API-key 登录：仅对非 OpenAI/ChatGPT 官方地址为 app-server 注入 provider 认证、`image_gen` 能力参数，并在没有静态模型目录时启用远端模型发现；显式关闭项及已有 `model_catalog_json`/`model_catalog_url` 均优先，API key 只经子进程环境传递，不写入用户配置或命令行。
 - `patch-realtime-voice-auth.js` 为 API-key 登录放行实时语音入口；实时会话仍由 app-server 使用当前 model provider 的 `base_url` 与认证创建，ChatGPT 工作区能力的认证限制保持不变。
+- `patch-codex-exec-policy.js` 解除 Windows 配套 `codex.exe`（`0.171.0-alpha.13.2`）中 19 处经反汇编核验的本地命令策略、提权/`apply_patch` 策略拒绝与 Guardian 自动审批拦截位点；支持 `--check` 幂等预检与原始字节流式 SHA-256 还原校验，直打包流程会显式覆盖 `resources/codex.exe`，非 Windows 平台默认跳过。
 - 上游更新后应先执行 `npm run patch -- --check` 或完整 `npm run patch`，再运行测试和构建。
+
+### 26.1120.50957 验证进度
+
+Windows x64 商店包为 `26.1120.6357.0`。Windows、macOS x64 与 macOS ARM64 的桌面版本均为 `26.1120.50957`，构建号为 `30866`。Linux 打包使用相应架构的 macOS 前端资源。
+
+- 简体中文的九条推理强度与提示译文按新版压缩键表定位。模型列表使用上游点击切换，归档删除使用上游确认流程。复制 Markdown 沿用上游父会话历史加载和取消操作，并在复制内容为空或剪贴板写入失败时显示错误。
+- Windows 保留四个浏览器客户端入口。两个服务端分别使用单文件或入口加核心文件的布局。浏览器控制通道由上游核验连接方身份。旧布局与新布局之间使用完整安装包升级。
+- 自定义模型服务的图像工具配置覆盖独立 host 和桌面启动入口。客户端使用配置的服务商凭据，工具可用性取决于服务商。补丁不会自行声明 actor 身份。
+- 快速模式适配 API key 登录及 `requires_openai_auth=false` 自定义服务商的速度选择器（`ipV4`）、请求设置读取与解析（`readServiceTier` / `PAzX`）和设置搜索索引（`general-speed`），继续检查服务商的速度档位与配置开关。模型选择器显示服务商目录中的普通可见模型，保留专属访问计划。侧栏和标题栏的本地会话菜单可直接打开目录，工作树会话使用最新路径。Windows 已生成含命令策略解除与快速模式修复补丁的测试包（16 项端到端命令策略场景与 `app-server` 冒烟全部通过，详见 [2026-11-29 命令策略解除记录](docs/diagnostics/2026-11-29-command-policy-unblock.md)），macOS 和 Linux 安装包尚待原生环境验证。实时语音仍待适配。
 
 ### Windows 26.1016.51333 兼容性
 

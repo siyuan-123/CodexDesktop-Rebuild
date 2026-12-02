@@ -65,3 +65,22 @@ test("新版访问计划分支只显示未隐藏模型且保留前置拒绝条�
   assert.equal(filter(true, new Set(), { model: "custom", hidden: false }, true, true), false);
   assert.equal(patchSource(result.source).status, "already-patched");
 });
+
+test("新版选择器显示目录里的普通模型并保留专属访问计划，显式列表也不能显示隐藏项", () => {
+  const source = `const __webpack_modules__={};const filter=function({isCustomModelProvider:c,additionalAvailableModels:a,useHiddenModels:u,availableModels:v,model:m}){
+    return a.has(m.model)||(u&&!c?v.has(m.model):!m.hidden)
+  }`;
+  const result = patchSource(source);
+  assert.equal(result.status,"patched");
+  const filter = vm.runInNewContext(result.source+";filter");
+  const listed = new Set(["hidden"]);
+  const show = (model, availableModels = new Set()) => filter({
+    isCustomModelProvider:false, additionalAvailableModels:listed, useHiddenModels:true, availableModels, model
+  });
+  assert.equal(show({model:"custom",hidden:false}),true);
+  assert.equal(show({model:"hidden",hidden:true}),false);
+  const special={model:"restricted",hidden:false,availableAccessPrograms:{cyber:["special"]}};
+  assert.equal(show(special),false);
+  assert.equal(show(special,new Set(["restricted"])),true);
+  assert.equal(patchSource(result.source).status,"already-patched");
+});

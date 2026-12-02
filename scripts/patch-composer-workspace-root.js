@@ -19,7 +19,7 @@
  */
 const fs = require("fs");
 const path = require("path");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { SRC_DIR, relPath, listJavaScriptFiles } = require("./patch-util");
 
 const PATCHED_MARKER = "c===`local`?(e.get(Oi)?.data?.roots??[]).filter";
 
@@ -30,6 +30,12 @@ const NEW_SNIPPET =
   "E=async(n,r,i,a)=>{let c=a?.hostId??v,o=a?.workspaceRoots??n.workspaceRoots??(c===`local`?(e.get(Oi)?.data?.roots??[]).filter(e=>e!=null&&e!==`~`):[]);o.length===0&&(o=[`~`]);let s=Ks(o),u=C(a),{context:f,goal:h}=await T(n,c),g=MF(f,c),E=!1,D=Dn(f.imageAttachments),O=e.get(Ok),k=er(f);try{let n=await FF({hostId:c,prompt:k,projectlessPrewarmReservation:_,workspaceRoots:o}),a=n.cwd??r,l=await AF({activeCollaborationMode:t,context:f,hostId:c,scope:e,serviceTier:y}),v=await Cg({context:f,prompt:k,workspaceRoots:n.workspaceRoots,cwd:a,hostId:c,agentMode:u.agentMode,permissionProfileId:u.permissionProfileId,serviceTier:l.serviceTier,collaborationMode:l.collaborationMode,memoryPreferences:O??void 0,workspaceKind:s?`projectless`:`project`,projectlessOutputDirectory:n.projectlessOutputDirectory,projectAssignment:n.projectAssignment})";
 
 function hasNativeWorkspaceRootPropagation(source, relatedSource = source) {
+  // 新版把同一个执行根变量同时交给本地执行和提交校验，并在缺少显式根时采用当前目录。
+  const execution = /executionWorkspaceRoots:([\w$]+)\}/.exec(source);
+  const submit = /workspaceRootsForSubmit:([\w$]+),/.exec(source);
+  if (execution && submit && source.includes("activeWorkspaceRootPaths:") &&
+      source.includes(`workspaceRootsForLocalExecution:${submit[1]}`) &&
+      source.includes(`${submit[1]}=${execution[1]}??(`)) return true;
   const cwdResolver =
     /function\s+[\w$]+\(\{[^}]*localConversationCwd:[\w$]+[^}]*workspaceRoots:[\w$]+[^}]*activeWorkspaceRoot:[\w$]+[^}]*canUseProjectlessThreads:[\w$]+[^}]*\}\)\{return/;
   return (
@@ -51,7 +57,7 @@ function findComposerBundles(platform) {
   for (const plat of getPlatforms(platform)) {
     const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
     if (!fs.existsSync(assetsDir)) continue;
-    const files = fs.readdirSync(assetsDir).filter((file) => file.endsWith(".js"));
+    const files = listJavaScriptFiles(assetsDir);
     const hasActiveWorkspaceRootsQuery = files.some((file) =>
       fs
         .readFileSync(path.join(assetsDir, file), "utf-8")
@@ -59,7 +65,6 @@ function findComposerBundles(platform) {
     );
 
     for (const file of files) {
-      if (!/^(?:composer|app-(?:initial|primary))-.*\.js$/.test(file)) continue;
       const filePath = path.join(assetsDir, file);
       const source = fs.readFileSync(filePath, "utf-8");
       if (
@@ -92,6 +97,7 @@ function main() {
 
   const targets = findComposerBundles(platform);
   if (targets.length === 0) {
+    if (platform) throw new Error(`[${platform}] No matching composer bundle found`);
     console.log("  [skip] No matching composer bundle found");
     return;
   }

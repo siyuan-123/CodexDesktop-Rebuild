@@ -115,6 +115,22 @@ function overlayPatchedExternalResources(platformDir, resourcesDir) {
   return copied;
 }
 
+/**
+ * 若 src/win/codex.exe 已应用本仓库策略补丁，则在 Windows 直打包流程中显式覆盖
+ * MSIX 缓存复制出来的未补丁副本，确保最终产物携带修复后的 CLI。
+ */
+function overlayPatchedWindowsCodex(platformDir, resourcesDir, { patched = false } = {}) {
+  if (!patched) return false;
+  const source = path.join(platformDir, "codex.exe");
+  const destination = path.join(resourcesDir, "codex.exe");
+  if (!fs.existsSync(source)) {
+    throw new Error(`Patched Windows Codex CLI not found: ${source}`);
+  }
+  fs.copyFileSync(source, destination);
+  console.log("   [overlay] patched codex.exe -> resources/codex.exe");
+  return true;
+}
+
 function isOwlRuntime(appDir) {
   return (
     fs.existsSync(path.join(appDir, "owl-shell-runtime.json")) &&
@@ -334,6 +350,8 @@ function buildWin(platform) {
 
   // 外置插件与 CUA 运行时不在 ASAR 内，需显式带入补丁后的规范副本。
   overlayPatchedExternalResources(platformDir, resourcesDir);
+  const codexPatched = runtime.binaries.some((item) => item.name === "codex.exe" && item.patched);
+  overlayPatchedWindowsCodex(platformDir, resourcesDir, { patched: codexPatched });
 
   // Compute old ASAR header hash (before repack)
   const asarPath = path.join(resourcesDir, "app.asar");
@@ -456,7 +474,7 @@ function createZip(zipPath, cwd) {
 
   if (process.platform === "win32") {
     try {
-      execFileSync("powershell", [
+      execFileSync("pwsh.exe", [
         "-NoProfile",
         "-ExecutionPolicy", "Bypass",
         "-Command",
@@ -470,7 +488,7 @@ function createZip(zipPath, cwd) {
       ], { stdio: "pipe" });
       return;
     } catch (e) {
-      errors.push(`powershell: ${e.message}`);
+      errors.push(`pwsh: ${e.message}`);
     }
   }
 
@@ -531,6 +549,7 @@ module.exports = {
   isRetryableHdiutilError,
   keepUpstreamCodex,
   overlayPatchedExternalResources,
+  overlayPatchedWindowsCodex,
   patchExeHash,
   patchWindowsAsarIntegrity,
 };

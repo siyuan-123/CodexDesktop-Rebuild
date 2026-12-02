@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { computeUnpatchedCodexSha256 } = require("./patch-codex-exec-policy");
 
 /** 分块读取大型 CLI，避免校验两个安装包时把整个二进制加载进内存。 */
 function fileSha256(file) {
@@ -22,7 +23,7 @@ function fileSha256(file) {
  * 打包前核对补丁源与 MSIX 缓存，阻止新桌面 JS 混入旧 CLI/执行器。
  * JS 补丁可以改变清单中的便携模式等字段，版本与构建号必须来自同包。
  */
-function assertMatchingWindowsRuntime(platformDir, cachedAppDir) {
+function assertMatchingWindowsRuntime(platformDir, cachedAppDir, options = {}) {
   const source = JSON.parse(fs.readFileSync(path.join(platformDir, "_asar", "package.json"), "utf8"));
   const resources = path.join(cachedAppDir, "resources");
   const cached = JSON.parse(require("@electron/asar")
@@ -56,10 +57,18 @@ function assertMatchingWindowsRuntime(platformDir, cachedAppDir) {
       throw new Error(`Windows 运行时缺少配套文件 ${name}：补丁源=${sourceExists}，MSIX 缓存=${cachedExists}`);
     }
     const sha256 = fileSha256(sourcePath);
-    if (sha256 !== fileSha256(cachedPath)) {
-      throw new Error(`Windows 运行时二进制不匹配：${name} 与 MSIX 缓存不同。请重新同步同一个安装包。`);
+    const cachedSha256 = fileSha256(cachedPath);
+    let patched = false;
+    if (sha256 !== cachedSha256) {
+      // 允许已应用已知策略补丁的同包 codex.exe：还原补丁点后必须与 MSIX 缓存字节完全一致。
+      const restored =
+        name === "codex.exe" ? computeUnpatchedCodexSha256(sourcePath, options.codexPatches) : null;
+      if (!restored || restored.status !== "patched" || restored.sha256 !== cachedSha256) {
+        throw new Error(`Windows 运行时二进制不匹配：${name} 与 MSIX 缓存不同。请重新同步同一个安装包。`);
+      }
+      patched = true;
     }
-    binaries.push({ name, sha256 });
+    binaries.push({ name, sha256, ...(patched ? { patched: true, upstreamSha256: cachedSha256 } : {}) });
   }
   return { version: source.version, build: String(source.codexBuildNumber ?? ""), binaries };
 }

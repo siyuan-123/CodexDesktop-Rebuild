@@ -1,20 +1,21 @@
 #!/usr/bin/env node
 /**
- * 构建后补丁：为 API key 登录启用 Fast mode（速度选择器）。
+ * 构建后补丁：为 API key 登录及 requires_openai_auth=false 的自定义 provider 启用 Fast mode（速度选择器）。
  *
  * 上游会用 authMethod 或保存认证结果的局部变量限制速度选择器及
- * service_tier 读取。补丁覆盖以下两类判断，并且只额外放行 apikey：
+ * service_tier 读取。补丁覆盖以下两类判断，并放行 apikey 与无需 OpenAI 认证的自定义 provider：
  *   X !== "chatgpt"  -> X !== "chatgpt" && X !== "apikey"
  *   X === "chatgpt"  -> X === "chatgpt" || X === "apikey"
  *
- * 目标：fast_mode 权限函数、新版 readServiceTier 的账户回调，
+ * 目标：fast_mode 权限函数、新版 readServiceTier 的账户回调、
+ * 请求侧速度解析器（PAzX）、设置搜索索引（general-speed），
  * 以及界面侧返回 serviceTierAccess 的认证与加载状态判断。
  * 必须匹配完整字段名，避免把 codex_fast_mode 首页提示中的产品类型当作认证。
  */
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { locateBundles, relPath, SRC_DIR } = require("./patch-util");
+const { listJavaScriptFiles, relPath, SRC_DIR } = require("./patch-util");
 
 function walk(node, visitor, parent = null) {
   if (!node || typeof node !== "object") return;
@@ -161,8 +162,109 @@ function hasPatchedFastModeGate(ast, source) {
   return found;
 }
 
+// Rspack 会把无关模块合并到同一函数中。只改速度设置专属的鉴权判断。
+const SPEED_MARK = "/*codex-service-tier-apikey*/";
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasSplitSpeedCandidate(source) {
+  return source.includes("__webpack_modules__") && source.includes("chatgpt") && (
+    (source.includes("serviceTierAccess") && source.includes("authMethod") && source.includes("isLoading")) ||
+    (source.includes("readServiceTier") && source.includes("getAccount")) ||
+    (source.includes('"personalAccessToken"') && source.includes('"amazonBedrock"') &&
+      (source.includes('"fromConfig"') || source.includes('"general-speed"')))
+  );
+}
+
+function splitSpeedPatches(source) {
+  const patches = [];
+  const ui = /([\w$]+)\?\.authMethod==="chatgpt"\|\|\1\?\.authMethod==="personalAccessToken"\|\|\1\?\.authMethod==="amazonBedrock"/g;
+  const reader = /([\w$]+)\.account\?\.type==="chatgpt"\|\|\1\.account\?\.type==="amazonBedrock"/g;
+  for (const [pattern, kind] of [[ui, "ui"], [reader, "reader"]]) {
+    for (const match of source.matchAll(pattern)) {
+      const end = match.index + match[0].length;
+      const after = source.slice(end, end + 850);
+      const id = match[1];
+      let replacement;
+      let previousOptions;
+      if (kind === "ui") {
+        const accessPos = after.indexOf("serviceTierAccess:");
+        if (accessPos === -1 || !after.slice(0, accessPos).includes("isPending:") ||
+            !after.slice(0, accessPos).includes("?.isLoading") || !/^serviceTierAccess:[\w$]+,isLoading:/.test(after.slice(accessPos))) continue;
+        replacement = `||${SPEED_MARK}(${id}?.authMethod==="apikey"||${id}?.requiresAuth===!1)`;
+        previousOptions = [`||${SPEED_MARK}${id}?.authMethod==="apikey"`];
+      } else {
+        const before = source.slice(Math.max(0, match.index - 1900), match.index);
+        if (!before.includes("async readServiceTier(") || !before.includes('"configRequirements/read"') ||
+            !before.includes('"model/list"') || !before.endsWith('getAccount({priority:"critical"});return ')) continue;
+        replacement = `||${SPEED_MARK}(${id}.account?.type==="apiKey"||${id}.requiresOpenaiAuth===!1)`;
+        previousOptions = [
+          `||${SPEED_MARK}${id}.account?.type==="apiKey"`,
+          `||${SPEED_MARK}${id}.account?.type==="apikey"`,
+        ];
+      }
+      if (after.startsWith(replacement)) continue;
+      const original = previousOptions.find((prev) => after.startsWith(prev)) ?? "";
+      patches.push({ start: end, end: end + original.length, original, replacement });
+    }
+  }
+
+  // 请求侧 PAzX 速度解析器：放行 apikey 与 requiresOpenaiAuth === false（如自定义 base_url provider）。
+  const requestResolver = /var([^;{}]*?[, \t]([\w$]+)=[\w$]+\("Dgwo"\)[^;{}]*?);[\w$]+\.d\([\w$]+,\{\},\{e:async function\([\w$,]+\)\{try\{let [\w$]+=await (async function\(([\w$]+),([\w$]+)\)\{let ([\w$]+)=await (\(0,[\w$]+\.[\w$]+\)\(\4,\5\));if\("chatgpt"!==\6&&"personalAccessToken"!==\6&&"amazonBedrock"!==\6\)return null;(let [\w$]+=await \(0,[\w$]+\.[\w$]+\)\(\4,\5,\{priority:"critical"\}\);return \4\.query\.setData\([\w$]+\.[\w$]+,\{authMethod:\6,hostId:\5\},[\w$]+\),\(0,[\w$]+\.[\w$]+\)\([\w$]+\))\}\(([\w$]+),([\w$]+)\))/g;
+  for (const match of source.matchAll(requestResolver)) {
+    const after = source.slice(match.index + match[0].length, match.index + match[0].length + 900);
+    if (!after.includes('"fromConfig"') || !after.includes("service_tier") || !after.includes('"model/list"')) continue;
+    const [, , dgwoVar, iife, pScope, pHost, authVar, authCall, restBody, callScope, callHost] = match;
+    const iifeStart = match.index + match[0].lastIndexOf(iife);
+    const iifeEnd = iifeStart + iife.length;
+    const replacement =
+      `async function(${pScope},${pHost},__codexDgwo){` +
+      `let ${authVar}=await ${authCall};` +
+      `if("chatgpt"!==${authVar}&&"personalAccessToken"!==${authVar}&&"amazonBedrock"!==${authVar}` +
+      `&&${SPEED_MARK}"apikey"!==${authVar}` +
+      `&&!(null==${authVar}&&(await Promise.resolve().then(()=>(0,__codexDgwo.V)(${pScope},${pHost}).sendRequest("account/read",{refreshToken:!1},{priority:"critical"})).catch(()=>null))?.requiresOpenaiAuth===!1))` +
+      `return null;${restBody}` +
+      `}(${callScope},${callHost},${dgwoVar})`;
+    patches.push({ start: iifeStart, end: iifeEnd, original: iife, replacement });
+  }
+
+  // 设置搜索索引中的 general-speed 入口：兼容 apikey 与 requiresOpenaiAuth === false，同时保留原缓存键 authMethod=null。
+  const speedSearchHelper = /function ([\w$]+)\(([\w$]+),([\w$]+)\)\{let ([\w$]+)="local"===\3\?\2\(([\w$]+\.[\w$]+)\):\2\(([\w$]+\.[\w$]+),\3\);if\(null==\4\|\|\("authLoading"in \4\?\4\.authLoading:\4\.isLoading\)\)return null;let\{authMethod:([\w$]+)\}=\4;return"chatgpt"===\7\|\|"personalAccessToken"===\7\|\|"amazonBedrock"===\7\?\7:null\}/g;
+  for (const match of source.matchAll(speedSearchHelper)) {
+    const [, fnName, pGet, pHost, stateVar, localAtom, hostAtom, authVar] = match;
+    const beforeStart = Math.max(0, match.index - 1800);
+    const before = source.slice(beforeStart, match.index);
+    if (!before.includes('"general-speed"')) continue;
+    const escapedFn = escapeRegExp(fnName);
+    const guardRe = new RegExp(
+      `([\\w$]+)=${escapedFn}\\(([\\w$]+),[\\w$]+\\),[\\w$]+=\\2\\([\\w$]+\\.[\\w$]+\\),([\\w$]+)=${escapedFn}\\(\\2,[\\w$]+\\);(if\\(null==\\1\\|\\|null==\\3\\)return null;)`,
+    );
+    const guardMatch = guardRe.exec(before);
+    if (!guardMatch) continue;
+    const [, firstAuth, , secondAuth, guardStmt] = guardMatch;
+    const guardStart = beforeStart + guardMatch.index + guardMatch[0].lastIndexOf(guardStmt);
+    const guardReplacement = `if(${SPEED_MARK}!1===${firstAuth}||!1===${secondAuth})return null;`;
+    const helperReplacement =
+      `function ${fnName}(${pGet},${pHost}){` +
+      `let ${stateVar}="local"===${pHost}?${pGet}(${localAtom}):${pGet}(${hostAtom},${pHost});` +
+      `if(null==${stateVar}||("authLoading"in ${stateVar}?${stateVar}.authLoading:${stateVar}.isLoading))return!1;` +
+      `let{authMethod:${authVar}}=${stateVar};` +
+      `return"chatgpt"===${authVar}||"personalAccessToken"===${authVar}||"amazonBedrock"===${authVar}||${SPEED_MARK}"apikey"===${authVar}` +
+      `?${authVar}:null==${authVar}&&${pGet}(${hostAtom},${pHost})?.account?.requiresOpenaiAuth===!1?null:!1}`;
+    patches.push(
+      { start: guardStart, end: guardStart + guardStmt.length, original: guardStmt, replacement: guardReplacement },
+      { start: match.index, end: match.index + match[0].length, original: match[0], replacement: helperReplacement },
+    );
+  }
+
+  return patches;
+}
+
 function patchSource(source) {
-  if (!isFastModeFunction(source) || !source.includes("chatgpt")) {
+  const split = source.includes("__webpack_modules__");
+  if (split ? !hasSplitSpeedCandidate(source) : (!isFastModeFunction(source) || !source.includes("chatgpt"))) {
     return { status: "not-applicable", source, patches: [] };
   }
 
@@ -173,10 +275,10 @@ function patchSource(source) {
     return { status: "parse-error", source, error };
   }
 
-  const patches = collectPatches(ast, source).sort((a, b) => b.start - a.start);
+  const patches = (split ? splitSpeedPatches(source) : collectPatches(ast, source)).sort((a, b) => b.start - a.start);
   if (patches.length === 0) {
     return {
-      status: hasPatchedFastModeGate(ast, source)
+      status: (split ? source.includes(SPEED_MARK) : hasPatchedFastModeGate(ast, source))
         ? "already-patched"
         : "not-applicable",
       source,
@@ -216,17 +318,18 @@ function main() {
   for (const plat of platforms) {
     const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
     if (!fs.existsSync(assetsDir)) continue;
-    for (const f of fs.readdirSync(assetsDir)) {
+    for (const f of listJavaScriptFiles(assetsDir)) {
       if (!f.endsWith(".js")) continue;
       const fp = path.join(assetsDir, f);
       const src = fs.readFileSync(fp, "utf-8");
-      if (src.includes("chatgpt") && isFastModeFunction(src)) {
+      if (src.includes("chatgpt") && (hasSplitSpeedCandidate(src) || isFastModeFunction(src))) {
         targets.push({ platform: plat, path: fp });
       }
     }
   }
 
   if (targets.length === 0) {
+    if (platform) throw new Error(`[${platform}] No chunk contains fast_mode gate logic`);
     console.log("  [skip] No chunk contains fast_mode gate logic");
     return;
   }
@@ -300,4 +403,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { collectPatches, patchSource };
+module.exports = { collectPatches, patchSource, splitSpeedPatches };

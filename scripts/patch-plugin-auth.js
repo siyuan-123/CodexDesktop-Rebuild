@@ -307,59 +307,7 @@ function findFeatureDefaultPatches(ast, source) {
     });
   });
 
-  // Part C: Bypass browser-use native pipe peer authorization.
-  // The BM() function checks code signing identity via a native module.
-  // Ad-hoc signed builds fail because teamId !== "2DC432GLL2" (OpenAI).
-  // AST match: function containing literal "browser-use-peer-authorization.node",
-  // find the IfStatement whose consequent returns ()=>({authorized:!0}) —
-  // that's the bypass path — force its condition to !0.
-  walk(ast, (node) => {
-    if (
-      node.type !== "FunctionDeclaration" &&
-      node.type !== "FunctionExpression"
-    ) return;
-    const slice = source.slice(node.start, node.end);
-    if (!slice.includes("shouldIncludeBrowserUsePeerAuthorization")) return;
-
-    // Find if(...) return ()=>({authorized:!0}) — the bypass return.
-    // There are multiple returns; we want the one right before the native module load.
-    // It's the IfStatement whose consequent returns an ArrowFunction with authorized:!0.
-    walk(node, (inner) => {
-      if (inner.type !== "IfStatement") return;
-      const cons = inner.consequent;
-      if (!cons) return;
-      // consequent is ReturnStatement returning ArrowFunctionExpression
-      const ret = cons.type === "ReturnStatement" ? cons : null;
-      if (!ret || !ret.argument) return;
-      if (ret.argument.type !== "ArrowFunctionExpression") return;
-      // The arrow body must be an ObjectExpression with authorized:!0
-      const body = ret.argument.body;
-      if (!body || body.type !== "ObjectExpression") return;
-      // Check for {authorized:!0} with no "reason" property
-      const props = body.properties;
-      const authProp = props?.find((p) => (p.key?.name || p.key?.value) === "authorized");
-      const reasonProp = props?.find((p) => (p.key?.name || p.key?.value) === "reason");
-      if (!authProp) return;
-      const authVal = source.slice(authProp.value.start, authProp.value.end);
-      if (authVal !== "!0") return;
-      // Must NOT have a reason property (to distinguish from error returns)
-      if (reasonProp) return;
-
-      // Force the if-condition to !0 — but skip platform checks
-      const test = inner.test;
-      const testSrc = source.slice(test.start, test.end);
-      if (testSrc === "!0") return;
-      if (testSrc.includes("platform")) return;
-      patches.push({
-        id: "peer_auth_bypass",
-        start: test.start,
-        end: test.end,
-        replacement: "!0",
-        original: testSrc,
-      });
-    });
-  });
-
+  // 浏览器控制通道由上游核验连接方身份。
   return patches;
 }
 

@@ -5,7 +5,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { SRC_DIR, relPath, listJavaScriptFiles } = require("./patch-util");
 
 const MARKER = "/* Codex：模型目录忽略服务端 allowlist。 */";
 
@@ -64,12 +64,50 @@ function matchAllowlistConditional(node, source) {
     return null;
   }
 
+  const visible = source.slice(hiddenFallback.start, hiddenFallback.end);
+  let replacement = MARKER + visible;
+  if (source.includes("__webpack_modules__")) {
+    // 普通模型按服务商目录显示。声明访问计划的模型继续使用原有资格判断。
+    const model = source.slice(modelFromHidden.start, modelFromHidden.end);
+    replacement = MARKER + `(${visible}&&(!${model}.availableAccessPrograms?.cyber?.length||!(${source.slice(node.test.start,node.test.end)})||(${source.slice(node.consequent.start,node.consequent.end)})))`;
+  }
   return {
     start: node.start,
     end: node.end,
     original: source.slice(node.start, node.end),
-    replacement: `${MARKER}${source.slice(hiddenFallback.start, hiddenFallback.end)}`,
+    replacement,
   };
+}
+
+// Rspack 的主选择器还有一条显式模型集合分支，在同一谓词入口统一检查 hidden。
+function splitCatalogPatches(ast, source) {
+  const patches = [];
+  const marker = "/*codex-picker-visible*/";
+  walk(ast, fn => {
+    if (fn.type !== "FunctionExpression" || fn.params[0]?.type !== "ObjectPattern") return;
+    const fields = new Map(fn.params[0].properties.map(p => [p.key?.name, p.value?.name]));
+    if (!["isCustomModelProvider", "model", "availableModels", "useHiddenModels", "additionalAvailableModels"].every(k => fields.has(k))) return;
+    const ret = fn.body.body.find(stmt => stmt.type === "ReturnStatement");
+    if (!ret?.argument) return;
+    const predicate = source.slice(ret.start, ret.end);
+    if (predicate.includes(marker)) return;
+    const candidates = [];
+    walk(ret.argument, node => {
+      const edit = matchAllowlistConditional(node, source);
+      if (edit) candidates.push(edit);
+    });
+    if (candidates.length !== 1 && !(candidates.length === 0 && predicate.includes(MARKER))) {
+      throw Error("模型列表的可见性分支与已知结构不符");
+    }
+    const expression = ret.argument;
+    let next = source.slice(expression.start, expression.end);
+    for (const edit of candidates) {
+      next = next.slice(0, edit.start - expression.start) + edit.replacement + next.slice(edit.end - expression.start);
+    }
+    patches.push({start: expression.start, end: expression.end, replacement:
+      `${marker}(!${fields.get("model")}.hidden&&(${next}))`});
+  });
+  return patches;
 }
 
 function patchSource(source) {
@@ -80,14 +118,15 @@ function patchSource(source) {
     return { status: "parse-error", source, error, patches: [] };
   }
 
-  const patches = [];
-  walk(ast, (node) => {
+  const split = source.includes("__webpack_modules__");
+  const patches = split ? splitCatalogPatches(ast, source) : [];
+  if (!split) walk(ast, (node) => {
     const patch = matchAllowlistConditional(node, source);
     if (patch) patches.push(patch);
   });
 
   if (patches.length === 0) {
-    if (source.includes(MARKER)) {
+    if (source.includes(split ? "/*codex-picker-visible*/" : MARKER)) {
       return { status: "already-patched", source, patches: [] };
     }
     return {
@@ -131,11 +170,12 @@ function findTargets(platform) {
     );
     if (!fs.existsSync(assetsDir)) continue;
 
-    for (const file of fs.readdirSync(assetsDir)) {
+    for (const file of listJavaScriptFiles(assetsDir)) {
       if (!file.endsWith(".js")) continue;
       const filePath = path.join(assetsDir, file);
       const source = fs.readFileSync(filePath, "utf-8");
       if (
+        (!source.includes("__webpack_modules__") || source.includes("hasConfiguredModelCatalog") && source.includes("isCustomModelProvider")) &&
         source.includes("availableModels") &&
         source.includes("useHiddenModels") &&
         source.includes(".hidden") &&
@@ -158,6 +198,7 @@ function main() {
   const targets = findTargets(platform);
 
   if (targets.length === 0) {
+    if (platform) throw new Error(`[${platform}] No model catalog filter bundle found`);
     console.log("  [skip] No model catalog filter bundle found");
     return;
   }

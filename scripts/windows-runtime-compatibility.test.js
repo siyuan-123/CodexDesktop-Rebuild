@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { createPackage } = require("@electron/asar");
 const { assertMatchingWindowsRuntime } = require("./windows-runtime-compatibility");
+const { patchCodexBinary } = require("./patch-codex-exec-policy");
 
 async function fixture(t, { version = "26.1111.21308", build = "27194", host = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-paired-runtime-"));
@@ -63,4 +64,40 @@ test("拒绝仅有一侧包含 code-mode host 的不完整配套", async (t) => 
 test("兼容两侧都没有 code-mode host 的历史安装包", async (t) => {
   const { platform, app } = await fixture(t, { host: false });
   assert.equal(assertMatchingWindowsRuntime(platform, app).binaries.length, 1);
+});
+
+test("允许同包 codex.exe 应用本仓库策略补丁，但仍拒绝混入其他字节改动", async (t) => {
+  const { platform, app } = await fixture(t);
+  const patches = [
+    {
+      name: "test_policy_site",
+      rva: 0x1010,
+      fileOffset: 0x10,
+      beforeHex: "0102030405060708",
+      originalHex: "554157",
+      patchedHex: "31c0c3",
+      afterHex: "1112131415161718191a1b1c",
+    },
+  ];
+  const baseBuf = Buffer.alloc(128, 0xaa);
+  Buffer.from(patches[0].beforeHex, "hex").copy(baseBuf, 0x08);
+  Buffer.from(patches[0].originalHex, "hex").copy(baseBuf, 0x10);
+  Buffer.from(patches[0].afterHex, "hex").copy(baseBuf, 0x13);
+  fs.writeFileSync(path.join(app, "resources", "codex.exe"), baseBuf);
+  fs.writeFileSync(path.join(platform, "codex.exe"), baseBuf);
+
+  patchCodexBinary(path.join(platform, "codex.exe"), { check: false, patches });
+  const verified = assertMatchingWindowsRuntime(platform, app, { codexPatches: patches });
+  const codexEntry = verified.binaries.find((item) => item.name === "codex.exe");
+  assert.equal(codexEntry.patched, true);
+  assert.ok(/^[a-f0-9]{64}$/.test(codexEntry.upstreamSha256));
+
+  // 若同时改动补丁点之外的字节，必须继续拒绝
+  const tampered = fs.readFileSync(path.join(platform, "codex.exe"));
+  tampered[0] ^= 0xff;
+  fs.writeFileSync(path.join(platform, "codex.exe"), tampered);
+  assert.throws(
+    () => assertMatchingWindowsRuntime(platform, app, { codexPatches: patches }),
+    /二进制不匹配/,
+  );
 });

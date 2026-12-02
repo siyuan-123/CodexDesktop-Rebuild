@@ -13,7 +13,6 @@ const {
   syncRuntimeFiles,
 } = require("./patch-image-generation-auth");
 const {
-  ACTOR_HEADER,
   API_KEY_ENV,
   defaultModelCatalogUrl,
   resolvePatch,
@@ -95,11 +94,7 @@ test("自定义 base_url 的 API key 通过环境传递并启用受限能力", (
       'model_providers."My.Provider".requires_openai_auth=false',
     ),
   );
-  assert.ok(
-    result.includes(
-      `model_providers."My.Provider".http_headers.${ACTOR_HEADER}="api-key"`,
-    ),
-  );
+  assert.equal(result.some((arg) => arg.includes("x-openai-actor-authorization")), false);
   assert.ok(
     result.includes(
       `model_providers."My.Provider".env_key="${API_KEY_ENV}"`,
@@ -199,7 +194,7 @@ test("显式模型目录地址会被保留", (t) => {
   );
   assert.ok(patch.overrides.includes("features.api_key_model_discovery=true"));
   assert.equal(
-    patch.overrides.some((value) => value.includes(ACTOR_HEADER)),
+    patch.overrides.some((value) => value.includes("x-openai-actor-authorization")),
     false,
   );
 });

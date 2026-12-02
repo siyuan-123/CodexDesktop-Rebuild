@@ -1,6 +1,4 @@
 const API_KEY_ENV = "CODEX_REBUILD_IMAGE_GENERATION_API_KEY";
-const ACTOR_HEADER = "x-openai-actor-authorization";
-const ACTOR_HEADER_VALUE = "api-key";
 
 function loadTomlParser() {
   try {
@@ -125,10 +123,8 @@ function resolvePatch(runtime = defaultRuntime()) {
     const providerPath = `model_providers.${dottedKeySegment(providerId)}`;
     const overrides = [`${providerPath}.requires_openai_auth=false`];
     if (imageGenerationEnabled) {
-      overrides.push(
-        "features.image_generation=true",
-        `${providerPath}.http_headers.${ACTOR_HEADER}=${JSON.stringify(ACTOR_HEADER_VALUE)}`,
-      );
+      // 由用户选择的服务商校验凭据并决定可用工具。
+      overrides.push("features.image_generation=true");
     }
     if (modelDiscoveryEnabled) {
       overrides.push("features.api_key_model_discovery=true");
@@ -159,8 +155,6 @@ function withImageGenerationAuth(baseArgs, runtime) {
 }
 
 module.exports = {
-  ACTOR_HEADER,
-  ACTOR_HEADER_VALUE,
   API_KEY_ENV,
   defaultModelCatalogUrl,
   isCustomBaseUrl,
